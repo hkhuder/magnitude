@@ -1049,29 +1049,46 @@ pub(crate) enum Described {
 /// Effective `max_group_threads` reported to Seismic declarations, tuner, and
 /// launch validation.
 ///
-/// Qualcomm Adreno X2-90 (`QUALCOMM_PROPRIETARY`, fixed Wave64,
-/// `maxComputeWorkgroupSubgroups = 16`, `maxComputeWorkGroupInvocations = 1024`)
-/// cannot sustain 16 concurrent Wave64 waves (1024 threads) for real
-/// 25-32-register kernels requiring `barrier()` co-residency: `vkQueueSubmit2`
-/// either fails with `VK_ERROR_INITIALIZATION_FAILED` or deadlocks the GPU
-/// without TDR recovery (Issue #688). Cap `max_group_threads` to 512 (8 Wave64
-/// waves) on `QUALCOMM_PROPRIETARY` when `subgroup_width` is fixed Wave64 or
-/// `max_compute_workgroup_subgroups <= 16`, while keeping the hardware Vulkan
-/// floor check against the raw `max_compute_work_group_invocations`.
+/// Qualcomm Adreno GPUs cannot sustain 16 concurrent 64-lane waves (1024
+/// threads) for real 25-32-register kernels requiring `barrier()`
+/// co-residency. The 64-lane wave register file holds half the 32-lane one, so
+/// 16 waves of a non-fp16, >64-register kernel already need 24 waves' worth of
+/// registers; the long-lived workgroup-barrier programs trip this.
+///
+/// - `QUALCOMM_PROPRIETARY` (Adreno X2-90, fixed Wave64,
+///   `maxComputeWorkgroupSubgroups = 16`, `maxComputeWorkGroupInvocations =
+///   1024`): `vkQueueSubmit2` either fails with
+///   `VK_ERROR_INITIALIZATION_FAILED` or deadlocks the GPU without TDR recovery
+///   (Issue #688).
+/// - `MESA_TURNIP` (freedreno/Adreno on Linux): the `ir3` compiler refuses the
+///   module at `vkCreateComputePipelines` ("Compute shader (...) which has
+///   workgroup barrier cannot be used because it's impossible to have enough
+///   concurrent waves"), which fails every model load through the workgroup
+///   sampler (`shape_rows`, Issue #693).
+///
+/// Cap `max_group_threads` to 512 (8 64-lane waves) on either driver when
+/// `subgroup_width` is fixed/required Wave64 or
+/// `max_compute_workgroup_subgroups <= 16`, so defaults and the tuner — e.g.
+/// `shape_rows`' `SELECT_WIDTH <= device.max_group_threads` — only form
+/// workgroups the Adreno wave register file can co-reside, while keeping the
+/// hardware Vulkan floor check against the raw
+/// `max_compute_work_group_invocations`.
 fn effective_max_group_threads(
     driver_id: vk::DriverId,
     raw_invocations: u32,
     subgroup_width: Option<SubgroupWidth>,
     max_compute_workgroup_subgroups: u32,
 ) -> u32 {
-    const QUALCOMM_SAFE_GROUP_THREADS: u32 = 512;
-    if driver_id == vk::DriverId::QUALCOMM_PROPRIETARY
+    const ADRENO_SAFE_GROUP_THREADS: u32 = 512;
+    let adreno = driver_id == vk::DriverId::QUALCOMM_PROPRIETARY
+        || driver_id == vk::DriverId::MESA_TURNIP;
+    if adreno
         && (matches!(
             subgroup_width,
             Some(SubgroupWidth::Fixed64 | SubgroupWidth::Required64)
         ) || max_compute_workgroup_subgroups <= 16)
     {
-        raw_invocations.min(QUALCOMM_SAFE_GROUP_THREADS)
+        raw_invocations.min(ADRENO_SAFE_GROUP_THREADS)
     } else {
         raw_invocations
     }
@@ -2158,41 +2175,44 @@ mod tests {
         assert!(reason.contains("gemv bfly row 0"), "{reason}");
     }
 
-    /// Regression for Issue #688: Qualcomm Adreno X2-90 (`QUALCOMM_PROPRIETARY`,
-    /// fixed Wave64, `maxComputeWorkgroupSubgroups = 16`) reports 1024 raw
-    /// invocations (so it still satisfies the Vulkan floor) while capping
+    /// Regression for Issue #688 (Qualcomm Adreno X2-90, `QUALCOMM_PROPRIETARY`)
+    /// and Issue #693 (`MESA_TURNIP`, freedreno/Adreno): both report 1024 raw
+    /// invocations (so they still satisfy the Vulkan floor) while capping
     /// effective `max_group_threads` to 512 so neither defaults nor the tuner
-    /// launch 1024-thread workgroups that exceed Wave64 SP register residency.
+    /// launch 1024-thread workgroups that exceed the 64-lane-wave SP register
+    /// residency — the Qualcomm deadlock and the Turnip `ir3` workgroup-barrier
+    /// compile refusal share this cause.
     #[test]
-    fn qualcomm_adreno_caps_effective_max_group_threads_to_512() {
-        assert_eq!(
-            effective_max_group_threads(
-                vk::DriverId::QUALCOMM_PROPRIETARY,
-                1024,
-                Some(SubgroupWidth::Fixed64),
-                16,
-            ),
-            512
-        );
-        assert_eq!(
-            effective_max_group_threads(
-                vk::DriverId::QUALCOMM_PROPRIETARY,
-                1024,
-                Some(SubgroupWidth::Required32),
-                16,
-            ),
-            512
-        );
-        assert_eq!(
-            effective_max_group_threads(
-                vk::DriverId::QUALCOMM_PROPRIETARY,
+    fn adreno_caps_effective_max_group_threads_to_512() {
+        for driver in [
+            vk::DriverId::QUALCOMM_PROPRIETARY,
+            vk::DriverId::MESA_TURNIP,
+        ] {
+            assert_eq!(
+                effective_max_group_threads(driver, 1024, Some(SubgroupWidth::Fixed64), 16),
+                512,
+                "{driver:?} at fixed Wave64 must cap to 512"
+            );
+            // Turnip reports subgroup 64..=128 as requirable, so `SubgroupWidth`
+            // resolves it to `Required64`; the cap keys on the width, not the
+            // exact variant.
+            assert_eq!(
+                effective_max_group_threads(driver, 1024, Some(SubgroupWidth::Required64), 16),
+                512,
+                "{driver:?} at required Wave64 must cap to 512"
+            );
+            assert_eq!(
+                effective_max_group_threads(driver, 1024, Some(SubgroupWidth::Required32), 16),
+                512,
+                "{driver:?} must cap to 512 by subgroup count"
+            );
+            assert_eq!(
+                effective_max_group_threads(driver, 256, Some(SubgroupWidth::Fixed64), 16),
                 256,
-                Some(SubgroupWidth::Fixed64),
-                16,
-            ),
-            256
-        );
-        // Non-Qualcomm drivers keep their reported invocation limit unchanged.
+                "{driver:?} below the cap keeps its invocations"
+            );
+        }
+        // Non-Adreno drivers keep their reported invocation limit unchanged.
         for (driver, width, subgroups) in [
             (vk::DriverId::NVIDIA_PROPRIETARY, SubgroupWidth::Required32, 32),
             (vk::DriverId::AMD_PROPRIETARY, SubgroupWidth::Required32, 32),
