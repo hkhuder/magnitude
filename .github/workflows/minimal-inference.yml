@@ -57,3 +57,11 @@ jobs:
         run: |
           echo "Building magnitude-inference binary (release)..."
           cd inference && cargo build --release --bin magnitude-inference --target aarch64-unknown-linux-gnu
+
+      - name: Upload magnitude-inference binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: magnitude-inference-binary
+          path: inference/target/aarch64-unknown-linux-gnu/release/magnitude-inference
+          if-no-files-found: error
+          retention-days: 30
