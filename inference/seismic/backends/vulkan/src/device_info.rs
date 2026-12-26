@@ -310,7 +310,7 @@ impl SubgroupWidth {
             Some(Self::Fixed32)
         } else if requirable && min <= 2 * SUBGROUP_WIDTH && 2 * SUBGROUP_WIDTH <= max {
             Some(Self::Required64)
-        } else if min <= 2 * SUBGROUP_WIDTH && 2 * SUBGROUP_WIDTH <= max {
+        } else if (min, max) == (2 * SUBGROUP_WIDTH, 2 * SUBGROUP_WIDTH) {
             Some(Self::Fixed64)
         } else {
             None
@@ -665,8 +665,19 @@ impl DeviceInfo {
     /// pipelines request none. Only a device meeting the floor, which
     /// requires a known width, is asked.
     pub(crate) fn requires_subgroup_size(&self) -> bool {
+        self.required_subgroup_size().is_some()
+    }
+
+    /// The subgroup size pipelines must require, or `None` when every subgroup
+    /// has a fixed width and pipelines request none. Only a device meeting the
+    /// floor, which requires a known width, is asked.
+    pub(crate) fn required_subgroup_size(&self) -> Option<u32> {
         let width = self.queried.subgroup_width.expect("a device meeting the floor has a known subgroup width");
-        matches!(width, SubgroupWidth::Required32 | SubgroupWidth::Required64)
+        match width {
+            SubgroupWidth::Required32 => Some(SUBGROUP_WIDTH),
+            SubgroupWidth::Required64 => Some(2 * SUBGROUP_WIDTH),
+            SubgroupWidth::Fixed32 | SubgroupWidth::Fixed64 => None,
+        }
     }
 
     /// Whether the device reports `shaderFloat16`, `RoundingModeRTE` for fp16,
@@ -919,9 +930,8 @@ impl seismic_lang::device::vulkan::Queries for Queried {
     }
     fn fixed_subgroup_size(&self) -> Option<u64> {
         match self.subgroup_width? {
-            SubgroupWidth::Required32 => None,
+            SubgroupWidth::Required32 | SubgroupWidth::Required64 => None,
             SubgroupWidth::Fixed32 | SubgroupWidth::Fixed64 => Some(u64::from(self.min_subgroup_size)),
-            SubgroupWidth::Required64 => Some(u64::from(2 * SUBGROUP_WIDTH)),
         }
     }
     fn max_compute_work_group_invocations(&self) -> Option<u64> {
@@ -1056,8 +1066,10 @@ fn effective_max_group_threads(
 ) -> u32 {
     const QUALCOMM_SAFE_GROUP_THREADS: u32 = 512;
     if driver_id == vk::DriverId::QUALCOMM_PROPRIETARY
-        && (subgroup_width == Some(SubgroupWidth::Fixed64)
-            || max_compute_workgroup_subgroups <= 16)
+        && (matches!(
+            subgroup_width,
+            Some(SubgroupWidth::Fixed64 | SubgroupWidth::Required64)
+        ) || max_compute_workgroup_subgroups <= 16)
     {
         raw_invocations.min(QUALCOMM_SAFE_GROUP_THREADS)
     } else {
@@ -1343,7 +1355,7 @@ pub(crate) fn describe(
         ("shaderIntegerDotProduct", on(f13.shader_integer_dot_product)),
         ("subgroupSizeControl", on(f13.subgroup_size_control)),
         ("computeFullSubgroups", on(f13.compute_full_subgroups)),
-        ("a requirable subgroup size of 32, or a fixed subgroup size of 32 or 64", subgroup_width.is_some()),
+        ("a requirable subgroup size of 32 or 64, or a fixed subgroup size of 32 or 64", subgroup_width.is_some()),
         ("subgroup operations in compute", v11.subgroup_supported_stages.contains(vk::ShaderStageFlags::COMPUTE)),
         ("basic, vote, arithmetic, ballot, shuffle, shuffle-relative, clustered and quad subgroup operations", v11.subgroup_supported_operations.contains(subgroup_operations)),
         ("VK_KHR_workgroup_memory_explicit_layout", has(FLOOR_EXTENSIONS[0])),

@@ -2098,7 +2098,7 @@ impl DirectModule {
         device: &Device,
         entries: &[(&[u32], &ProgramEntry)],
     ) -> Result<(Self, Vec<u8>), NativeCompilationError> {
-        let required_subgroup_size = device.info().requires_subgroup_size().then_some(SUBGROUP_WIDTH);
+        let required_subgroup_size = device.info().required_subgroup_size();
         Self::compile_with_options(device, entries, created_with(device), required_subgroup_size, true)
     }
 
@@ -2125,7 +2125,7 @@ impl DirectModule {
         entries: &[(&[u32], &ProgramEntry)],
         flags: vk::PipelineCreateFlags,
     ) -> Result<(Self, Vec<u8>), NativeCompilationError> {
-        let required_subgroup_size = device.info().requires_subgroup_size().then_some(SUBGROUP_WIDTH);
+        let required_subgroup_size = device.info().required_subgroup_size();
         Self::compile_with_options(
             device,
             entries,
@@ -2183,7 +2183,7 @@ impl DirectModule {
         pipelines: &[u8],
     ) -> Result<Option<Self>, NativeCompilationError> {
         let flags = vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED | created_with(device);
-        let required_subgroup_size = device.info().requires_subgroup_size().then_some(SUBGROUP_WIDTH);
+        let required_subgroup_size = device.info().required_subgroup_size();
         let Some((mut module, ())) = Self::created(
             device,
             entries,
