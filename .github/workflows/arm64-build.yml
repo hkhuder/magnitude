@@ -78,8 +78,8 @@ jobs:
         with:
           name: catalog-inputs
           path: catalog-inputs
-      - name: Build Linux host
-        run: bun run packages/release/scripts/build/host.ts linux-arm64-gnu catalog-inputs "release/linux-arm64-gnu"
+      - name: Build Linux host (CLI only)
+        run: bun run packages/release/scripts/build/host.ts linux-arm64-gnu catalog-inputs "release/linux-arm64-gnu" --skip-desktop-lifecycle
 
       - uses: actions/upload-artifact@v4
         with:
