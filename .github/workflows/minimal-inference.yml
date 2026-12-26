@@ -45,7 +45,6 @@ jobs:
 
       - name: Install Linux build tools
         run: |
-          echo "Installing build tools..."
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential cmake clang
 
@@ -54,15 +53,7 @@ jobs:
           echo "Installing dependencies..."
           bun install --frozen-lockfile
 
-      - name: Install build env (host)
-        run: |
-          echo "Installing build environment for host..."
-          echo "LIBZ_SYSTEM_ZSTD=1" >> ~/.bashrc
-          echo "export RUSTFLAGS='-C strip=none'" >> ~/.bashrc
-          source ~/.bashrc
-
       - name: Build magnitude-inference binary
         run: |
           echo "Building magnitude-inference binary (release)..."
-          cargo build --release --bin magnitude-inference --target aarch64-unknown-linux-gnu
-        working-directory: /tmp/magnitude-src/inference
+          cd inference && cargo build --release --bin magnitude-inference --target aarch64-unknown-linux-gnu
