@@ -296,6 +296,8 @@ enum SubgroupWidth {
     /// Every subgroup has 64 lanes and holds two logical subgroups (AMD
     /// GCN).
     Fixed64,
+    /// Pipelines require a subgroup size of 64.
+    Required64,
 }
 
 impl SubgroupWidth {
@@ -306,7 +308,9 @@ impl SubgroupWidth {
             Some(Self::Required32)
         } else if (min, max) == (SUBGROUP_WIDTH, SUBGROUP_WIDTH) {
             Some(Self::Fixed32)
-        } else if (min, max) == (2 * SUBGROUP_WIDTH, 2 * SUBGROUP_WIDTH) {
+        } else if requirable && min <= 2 * SUBGROUP_WIDTH && 2 * SUBGROUP_WIDTH <= max {
+            Some(Self::Required64)
+        } else if min <= 2 * SUBGROUP_WIDTH && 2 * SUBGROUP_WIDTH <= max {
             Some(Self::Fixed64)
         } else {
             None
@@ -656,13 +660,13 @@ impl DeviceInfo {
         )
     }
 
-    /// Whether pipelines require the 32-lane subgroup size; otherwise every
+    /// Whether pipelines require the 32 or 64 lane subgroup size; otherwise every
     /// subgroup has the fixed width the `subgroup_width` property holds, and
     /// pipelines request none. Only a device meeting the floor, which
     /// requires a known width, is asked.
     pub(crate) fn requires_subgroup_size(&self) -> bool {
         let width = self.queried.subgroup_width.expect("a device meeting the floor has a known subgroup width");
-        width == SubgroupWidth::Required32
+        matches!(width, SubgroupWidth::Required32 | SubgroupWidth::Required64)
     }
 
     /// Whether the device reports `shaderFloat16`, `RoundingModeRTE` for fp16,
@@ -910,10 +914,14 @@ impl seismic_lang::device::vulkan::Queries for Queried {
     fn required_subgroup_32(&self) -> Option<u64> {
         (self.subgroup_width? == SubgroupWidth::Required32).then_some(u64::from(SUBGROUP_WIDTH))
     }
+    fn required_subgroup_64(&self) -> Option<u64> {
+        (self.subgroup_width? == SubgroupWidth::Required64).then_some(u64::from(2 * SUBGROUP_WIDTH))
+    }
     fn fixed_subgroup_size(&self) -> Option<u64> {
         match self.subgroup_width? {
             SubgroupWidth::Required32 => None,
             SubgroupWidth::Fixed32 | SubgroupWidth::Fixed64 => Some(u64::from(self.min_subgroup_size)),
+            SubgroupWidth::Required64 => Some(u64::from(2 * SUBGROUP_WIDTH)),
         }
     }
     fn max_compute_work_group_invocations(&self) -> Option<u64> {
