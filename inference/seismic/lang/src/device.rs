@@ -636,6 +636,7 @@ properties! {
         nv_shader_sm_count: Count,
         fallback_units: Count,
         required_subgroup_32: Count,
+        required_subgroup_64: Count,
         fixed_subgroup_size: Count,
         max_compute_work_group_invocations: Count,
         max_compute_shared_memory_size: Count,
@@ -673,7 +674,7 @@ properties! {
     properties {
         // Universal GPU properties.
         units: Count = query(amd_compute_units) | query(nv_shader_sm_count) | query(fallback_units);
-        subgroup_width: Count = query(required_subgroup_32) | query(fixed_subgroup_size);
+        subgroup_width: Count = query(required_subgroup_32) | query(required_subgroup_64) | query(fixed_subgroup_size);
         max_group_threads: Count = query(max_compute_work_group_invocations);
         shared_bytes_per_group: Count = query(max_compute_shared_memory_size);
         shared_bytes_per_unit: Count = query(max_compute_shared_memory_size);
@@ -868,6 +869,9 @@ mod tests {
             Some(1)
         }
         fn required_subgroup_32(&self) -> Option<u64> {
+            None
+        }
+        fn required_subgroup_64(&self) -> Option<u64> {
             None
         }
         fn fixed_subgroup_size(&self) -> Option<u64> {
