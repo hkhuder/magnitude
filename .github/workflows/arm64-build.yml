@@ -1,0 +1,70 @@
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: 'Commit SHA to build (default: main branch)'
+        required: false
+        type: string
+        default: 'main'
+  release:
+    if: 'contains(github.ref, \"refs/heads/main\")'
+    branches: [ main ]
+
+jobs:
+  build_inference:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        config:
+          - runner: ubuntu-24.04-arm
+            rust_target: aarch64-unknown-linux-gnu
+            bun_target: bun-linux-arm64
+
+    steps:
+      - name: Cancel if on macOS or Windows
+        run: |
+          echo "OS: $(uname -s)"
+          if [[ "$(uname -s)" != "Linux" ]]; then
+            echo "::error ::Only Linux builds supported"
+            exit 1
+          fi
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.commit_sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@1.9.3
+        with:
+          version: '1.4.2'
+
+      - name: Install Linux build tools
+        run: |
+          echo "Installing build tools..."
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake clang
+
+      - name: Build Linux host
+        run: |
+          echo "Building Linux host..."
+          bun run packages/release/scripts/build/host.ts "${{ matrix.config[0].id }}" catalog-inputs "release/${{ matrix.config[0].id }}"
+        working-directory: /tmp/magnitude-src
+
+      - name: Upload inference binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: magnitude-inference-linux-arm64
+          path: /tmp/magnitude-src/release/linux-arm64-1.0.0/inference-magnitude
+          retention-days: 30
+
+      - name: Verify binary exists
+        run: |
+          if [ ! -f /tmp/magnitude-src/release/linux-arm64-1.0.0/inference-magnitude ]; then
+            echo "::error::Binary not found at expected location"
+            exit 1
+          else
+            echo "✅ Binary built successfully at /tmp/magnitude-src/release/linux-arm64-1.0.0/inference-magnitude"
+          fi
