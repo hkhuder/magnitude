@@ -1049,11 +1049,12 @@ pub(crate) enum Described {
 /// Effective `max_group_threads` reported to Seismic declarations, tuner, and
 /// launch validation.
 ///
-/// Qualcomm Adreno GPUs cannot sustain 16 concurrent 64-lane waves (1024
-/// threads) for real 25-32-register kernels requiring `barrier()`
-/// co-residency. The 64-lane wave register file holds half the 32-lane one, so
-/// 16 waves of a non-fp16, >64-register kernel already need 24 waves' worth of
-/// registers; the long-lived workgroup-barrier programs trip this.
+/// Qualcomm Adreno GPUs cannot co-reside as many concurrent 64-lane waves for
+/// real barrier kernels as the 1024-invocation hardware limit implies. On A7xx
+/// Turnip the binding constraint is `ir3`'s branchstack limit
+/// (`branchstack_size / max_branchstack = 256 / 64 = 4` waves, no dual-wave
+/// dispatch), and `ir3.c` refuses at pipeline creation any workgroup-barrier
+/// shader whose workgroup needs more waves than can co-reside.
 ///
 /// - `QUALCOMM_PROPRIETARY` (Adreno X2-90, fixed Wave64,
 ///   `maxComputeWorkgroupSubgroups = 16`, `maxComputeWorkGroupInvocations =
@@ -1066,12 +1067,12 @@ pub(crate) enum Described {
 ///   concurrent waves"), which fails every model load through the workgroup
 ///   sampler (`shape_rows`, Issue #693).
 ///
-/// Cap `max_group_threads` to 512 (8 64-lane waves) on either driver when
+/// Cap `max_group_threads` to 256 (4 64-lane waves) on either driver when
 /// `subgroup_width` is fixed/required Wave64 or
 /// `max_compute_workgroup_subgroups <= 16`, so defaults and the tuner — e.g.
 /// `shape_rows`' `SELECT_WIDTH <= device.max_group_threads` — only form
-/// workgroups the Adreno wave register file can co-reside, while keeping the
-/// hardware Vulkan floor check against the raw
+/// workgroups that at most 4 waves need (`waves_per_wg = ceil(threads/128)*2`,
+/// so 256 → 4), while keeping the hardware Vulkan floor check against the raw
 /// `max_compute_work_group_invocations`.
 fn effective_max_group_threads(
     driver_id: vk::DriverId,
@@ -1079,7 +1080,15 @@ fn effective_max_group_threads(
     subgroup_width: Option<SubgroupWidth>,
     max_compute_workgroup_subgroups: u32,
 ) -> u32 {
-    const ADRENO_SAFE_GROUP_THREADS: u32 = 512;
+    // 256 (4 waves at 64 threads/wave, wave_granularity 2). Turnip's `ir3`
+    // rejects a workgroup-barrier compute shader at pipeline creation when
+    // `max_waves < waves_per_wg` (`ir3.c`); on A7xx the binding term is the
+    // branchstack limit `branchstack_size / max_branchstack = 256 / 64 = 4`
+    // (no dual-wave dispatch ⇒ `branchstack_size = 256`), so a real kernel only
+    // co-resides 4 waves and any workgroup needing more (512 → 8, 1024 → 16) is
+    // refused. `shape_rows` (vocab sampler, Issue #693) is formed at
+    // `SELECT_WIDTH`; capping to 256 makes its declaration resolve to 4 waves.
+    const ADRENO_SAFE_GROUP_THREADS: u32 = 256;
     let adreno = driver_id == vk::DriverId::QUALCOMM_PROPRIETARY
         || driver_id == vk::DriverId::MESA_TURNIP;
     if adreno
@@ -2178,37 +2187,38 @@ mod tests {
     /// Regression for Issue #688 (Qualcomm Adreno X2-90, `QUALCOMM_PROPRIETARY`)
     /// and Issue #693 (`MESA_TURNIP`, freedreno/Adreno): both report 1024 raw
     /// invocations (so they still satisfy the Vulkan floor) while capping
-    /// effective `max_group_threads` to 512 so neither defaults nor the tuner
-    /// launch 1024-thread workgroups that exceed the 64-lane-wave SP register
-    /// residency — the Qualcomm deadlock and the Turnip `ir3` workgroup-barrier
+    /// effective `max_group_threads` to 256 (4 waves of 64 threads) so neither
+    /// defaults nor the tuner launch workgroups that need more waves than
+    /// `ir3`'s branchstack limit (`branchstack_size / max_branchstack = 4`) can
+    /// co-reside — the Qualcomm deadlock and the Turnip `ir3` workgroup-barrier
     /// compile refusal share this cause.
     #[test]
-    fn adreno_caps_effective_max_group_threads_to_512() {
+    fn adreno_caps_effective_max_group_threads_to_256() {
         for driver in [
             vk::DriverId::QUALCOMM_PROPRIETARY,
             vk::DriverId::MESA_TURNIP,
         ] {
             assert_eq!(
                 effective_max_group_threads(driver, 1024, Some(SubgroupWidth::Fixed64), 16),
-                512,
-                "{driver:?} at fixed Wave64 must cap to 512"
+                256,
+                "{driver:?} at fixed Wave64 must cap to 256"
             );
             // Turnip reports subgroup 64..=128 as requirable, so `SubgroupWidth`
             // resolves it to `Required64`; the cap keys on the width, not the
             // exact variant.
             assert_eq!(
                 effective_max_group_threads(driver, 1024, Some(SubgroupWidth::Required64), 16),
-                512,
-                "{driver:?} at required Wave64 must cap to 512"
+                256,
+                "{driver:?} at required Wave64 must cap to 256"
             );
             assert_eq!(
                 effective_max_group_threads(driver, 1024, Some(SubgroupWidth::Required32), 16),
-                512,
-                "{driver:?} must cap to 512 by subgroup count"
+                256,
+                "{driver:?} must cap to 256 by subgroup count"
             );
             assert_eq!(
-                effective_max_group_threads(driver, 256, Some(SubgroupWidth::Fixed64), 16),
-                256,
+                effective_max_group_threads(driver, 128, Some(SubgroupWidth::Fixed64), 16),
+                128,
                 "{driver:?} below the cap keeps its invocations"
             );
         }
