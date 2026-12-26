@@ -292,8 +292,9 @@ export const linuxReleaseRustflags = (
   hasLld: boolean,
 ): readonly string[] => {
   if (!hostId.startsWith("linux-")) return []
-  // Drop DWARF sections from the final Linux ELF while keeping .symtab function names and .eh_frame unwinding.
-  const flags = ["-C", "strip=debuginfo"]
+  // Strip the final Linux ELF fully: drop DWARF and the symbol table, leaving
+  // only .eh_frame unwinding. The release ships no debug info.
+  const flags = ["-C", "strip=symbols"]
   // Do not use lld on Linux ARM64: upstream LLVM #138254 mis-relaxes GCC-emitted AArch64
   // ADRP+LDR GOT loads (e.g. aws-lc-sys OPENSSL_armcap_P), causing deterministic SIGILL.
   // GNU ld.bfd (via build-essential) is unaffected; Linux x64 keeps lld.
