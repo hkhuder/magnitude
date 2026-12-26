@@ -237,7 +237,7 @@ native shape_rows for cuda from "cuda/shape_rows.cu":
 # and selected top-p key).
 native shape_rows for vulkan from "vulkan/shape_rows.comp":
     static (V, Hn)
-    params (PARTS in [64, 128, 32] default least where PARTS >= device.units or PARTS == 128, WIDTH in [256, 512] default 256, SELECT_WIDTH in [1024, 512, 256] default greatest where SELECT_WIDTH <= device.max_group_threads)
+    params (PARTS in [64, 128, 32] default least where PARTS >= device.units or PARTS == 128, WIDTH in [256, 512] default 256, SELECT_WIDTH in [1024, 512, 256] default greatest where SELECT_WIDTH == 256 or SELECT_WIDTH <= device.max_group_threads)
     where WIDTH <= device.max_group_threads and SELECT_WIDTH <= device.max_group_threads
     scratch maxima bytes (Sx * PARTS * 4)
     scratch state bytes (Sx * 8 * 4)
