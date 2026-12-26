@@ -139,7 +139,9 @@ pub fn load_native_domain(
             LoadAttempt::Loaded(built) => {
                 LoadAttempt::Loaded(Box::new((built.domain, built.bindings, built.plan)))
             }
-            LoadAttempt::Unprepared => LoadAttempt::Unprepared,
+            LoadAttempt::Unprepared { planned_prefill_rows } => {
+                LoadAttempt::Unprepared { planned_prefill_rows }
+            }
         },
     )
 }
@@ -1023,15 +1025,52 @@ fn stage_sharded_mesh_ranks(
         ));
     }
 
-    let rank_has_bank: Vec<bool> = pre_reconcile
+    let mut rank_has_bank: Vec<bool> = pre_reconcile
         .iter()
         .map(|(_, _, _, _, _, _, _, _, planned_load)| planned_load.expert_bank().is_some())
         .collect();
+    let any_banked = rank_has_bank.iter().any(|&b| b);
+    let all_banked = rank_has_bank.iter().all(|&b| b);
+    // If bounded/auto bank planning placed some ranks (e.g. rank 0 carrying
+    // drafter/vision) into a streamed `ExpertBank` while a lighter peer rank
+    // fit `Whole`, uniformly promote non-banked ranks to `PlanForm::Streamed`
+    // before reconciling `shard_plan` rather than failing on mixed ranks.
+    if needs_bank_planning
+        && any_banked
+        && !all_banked
+        && !matches!(manifest.plan_form, Some(magnitude_executor::PlanForm::Whole))
+    {
+        for (
+            idx,
+            (_, _, selected, rank_budget, _, resident_draft, planned_draft, sharded_def, planned_load),
+        ) in pre_reconcile.iter_mut().enumerate()
+        {
+            if !rank_has_bank[idx] {
+                let mut rank_manifest = manifest.clone();
+                rank_manifest.definition = (**sharded_def).clone();
+                rank_manifest.service.prefill =
+                    magnitude_scheduler::PrefillAllowance::Explicit(manifest.service.prefill_tokens());
+                let (charged, _) = crate::planning::plan_banked::<
+                    magnitude_executor::AssessmentMemoryCharge,
+                >(
+                    &rank_manifest,
+                    selected,
+                    (**resident_draft).clone(),
+                    Some(magnitude_executor::PlanForm::Streamed),
+                    rank_budget,
+                )
+                .map_err(|e| planning_load_error(e, selected))?;
+                let promoted = Box::new(charged.into_draft());
+                *planned_load = Box::new(promoted.load().clone());
+                *planned_draft = promoted;
+                rank_has_bank[idx] = planned_load.expert_bank().is_some();
+            }
+        }
+    }
     shard_plan
         .reconcile_streamed_bank(placement, &rank_has_bank)
         .map_err(internal)?;
 
-    let any_banked = rank_has_bank.iter().any(|&b| b);
     let mut staged_ranks = Vec::with_capacity(p);
     for (
         rank,
@@ -1308,7 +1347,7 @@ pub fn load_sharded_mesh_executor(
         max_seq_len,
     )? {
         LoadAttempt::Loaded(loaded) => Ok(loaded.0),
-        LoadAttempt::Unprepared => Err(internal(
+        LoadAttempt::Unprepared { .. } => Err(internal(
             "a sharded load reporting unprepared units stopped without a stored tuning record",
         )),
     }
@@ -1331,7 +1370,7 @@ pub(crate) fn load_sharded_mesh_executor_in(
         )));
     }
     if !prepared_marker_ready(manifest, unprepared)? {
-        return Ok(LoadAttempt::Unprepared);
+        return Ok(LoadAttempt::Unprepared { planned_prefill_rows: None });
     }
 
     let device_group = magnitude_executor::DeviceGroup::from_devices(devices.clone())
@@ -1401,7 +1440,9 @@ pub(crate) fn load_sharded_mesh_executor_in(
             device,
         )? {
             LoadAttempt::Loaded(loaded) => *loaded,
-            LoadAttempt::Unprepared => return Ok(LoadAttempt::Unprepared),
+            LoadAttempt::Unprepared { planned_prefill_rows } => {
+                return Ok(LoadAttempt::Unprepared { planned_prefill_rows })
+            }
         };
         rank_inits.push(init);
         rank_pricings.push(pricing);
@@ -1492,7 +1533,7 @@ fn load_sharded_rank(
             tracing::info!(
                 "sharded rank {rank} found no stored tuning record for {entry} [{bindings}]: stopping unprepared"
             );
-            return Ok(LoadAttempt::Unprepared);
+            return Ok(LoadAttempt::Unprepared { planned_prefill_rows: None });
         }
         Err(error) => return Err(catalog_load_error(&device, error)),
     };
@@ -1924,7 +1965,7 @@ pub(crate) fn load_mesh_domain_in(
 ) -> Result<LoadAttempt<MeshLoadedDomain>, LoadError> {
     let planning = seismic::PlanningSession::begin();
     if !prepared_marker_ready(manifest, unprepared)? {
-        return Ok(LoadAttempt::Unprepared);
+        return Ok(LoadAttempt::Unprepared { planned_prefill_rows: None });
     }
     let mut selected = crate::planning::select_mesh_devices(catalog, manifest)
         .map_err(platform_error)?;
@@ -2017,7 +2058,9 @@ pub(crate) fn load_mesh_domain_in(
             Rc::new(|_| {}),
         )? {
             LoadAttempt::Loaded(built) => built,
-            LoadAttempt::Unprepared => return Ok(LoadAttempt::Unprepared),
+            LoadAttempt::Unprepared { planned_prefill_rows } => {
+                return Ok(LoadAttempt::Unprepared { planned_prefill_rows })
+            }
         };
         let device_group = magnitude_executor::DeviceGroup::single(loaded.opened_device);
         let device_selector = loaded.device;
@@ -2083,7 +2126,9 @@ pub(crate) fn load_mesh_domain_in(
         admitted_history_rows,
     )? {
         LoadAttempt::Loaded(loaded) => *loaded,
-        LoadAttempt::Unprepared => return Ok(LoadAttempt::Unprepared),
+        LoadAttempt::Unprepared { planned_prefill_rows } => {
+            return Ok(LoadAttempt::Unprepared { planned_prefill_rows })
+        }
     };
     if planning.finish().is_some() {
         let _ = seismic::return_freed_pages();
@@ -2115,7 +2160,7 @@ pub fn build_native_domain(
 ) -> Result<(Box<ExecutorDomain>, StateBindings, ResourcePlan), LoadError> {
     match load_native_domain(manifest, package, UnpreparedUnits::ServeDefaults)? {
         LoadAttempt::Loaded(built) => Ok(*built),
-        LoadAttempt::Unprepared => Err(internal(
+        LoadAttempt::Unprepared { .. } => Err(internal(
             "a load serving canonical defaults stopped unprepared",
         )),
     }
@@ -2685,7 +2730,7 @@ pub enum LoadAttempt<L> {
     /// ([`UnpreparedUnits::Report`]) met one. Nothing of the model was
     /// placed, and nothing of the attempt remains: the host has the model's
     /// Prepare run and loads again ([`crate::worker::load_prepared`]).
-    Unprepared,
+    Unprepared { planned_prefill_rows: Option<usize> },
 }
 
 /// A load's front half: select and open the manifest's device, plan the
@@ -2784,7 +2829,9 @@ fn prepare_from_planned(
             if let Some(trace) = report.trace {
                 trace.abandon().map_err(internal)?;
             }
-            return Ok(LoadAttempt::Unprepared);
+            return Ok(LoadAttempt::Unprepared {
+                planned_prefill_rows: Some(draft.policy().limits().max_prefill_rows),
+            });
         }
         Err(error) => return Err(catalog_load_error(opened.device(), error)),
     };
@@ -2835,7 +2882,7 @@ fn prepare(
     // so a host that loads in its own process has formed no program when
     // its Prepare runs ([`KernelCache::prepared`]).
     if !prepared_marker_ready(manifest, unprepared)? {
-        return Ok(LoadAttempt::Unprepared);
+        return Ok(LoadAttempt::Unprepared { planned_prefill_rows: None });
     }
     let planned = match selected {
         Some(selected) => plan_on_selected(catalog, manifest, selected, package, progress.as_ref())?,
@@ -2886,7 +2933,9 @@ fn build_inner(
     let planning = seismic::PlanningSession::begin();
     let prepared = match prepare(catalog, manifest, selected, &package, unprepared, progress.clone())? {
         LoadAttempt::Loaded(prepared) => prepared,
-        LoadAttempt::Unprepared => return Ok(LoadAttempt::Unprepared),
+        LoadAttempt::Unprepared { planned_prefill_rows } => {
+            return Ok(LoadAttempt::Unprepared { planned_prefill_rows })
+        }
     };
     let sealed = seal_graphs(prepared, manifest, planning)?;
     let imported = import_target(sealed, manifest, &package, &progress)?;
@@ -5932,7 +5981,7 @@ mod tests {
                 Rc::new(|_| ()),
             )
             .unwrap(),
-            LoadAttempt::Unprepared
+            LoadAttempt::Unprepared { planned_prefill_rows: None }
         ));
 
         // Independently construct the exact pre-multi-device P = 1 prepared key
@@ -7170,7 +7219,7 @@ mod tests {
                 64,
             )
             .unwrap(),
-            LoadAttempt::Unprepared
+            LoadAttempt::Unprepared { planned_prefill_rows: None }
         ));
 
         // 2. Store Prepare marker -> prepared_marker_ready succeeds; zero KV budget is rejected.
