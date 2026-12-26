@@ -13,6 +13,12 @@ OUT_DIR="${2:?output dir}"
 VERSION="${3:?version}"
 PKGREL="${4:-1}"
 
+# Resolve to absolute up front: the packaging below changes directory, so a
+# relative release/out path would fail to resolve.
+RELEASE_DIR=$(cd "$RELEASE_DIR" && pwd)
+mkdir -p "$OUT_DIR"
+OUT_DIR=$(cd "$OUT_DIR" && pwd)
+
 PKGNAME=magnitude
 ARCH=aarch64
 
