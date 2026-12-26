@@ -32,7 +32,7 @@ jobs:
       - name: Install Linux build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential cmake clang libasound2 libgtk-3-0 libnss3 libasound2t64 libxss1 libxtst6
+          sudo apt-get install -y --no-install-recommends build-essential cmake clang
 
       - run: bun install --frozen-lockfile
       - run: bun run icn:catalog:build-bundle
@@ -71,7 +71,7 @@ jobs:
       - name: Install Linux build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential lld fakeroot rpm libarchive-tools libgtk-3-0 libnss3 libasound2t64 libgbm1 libxss1 libxtst6
+          sudo apt-get install -y --no-install-recommends build-essential lld fakeroot rpm libarchive-tools
 
       - run: bun install --frozen-lockfile
       - uses: actions/download-artifact@v4
