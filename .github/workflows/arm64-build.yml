@@ -37,9 +37,11 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@1.9.3
+        uses: oven-sh/setup-bun@v2
+        env:
+          BUN_VERSION: "1.4.2"
         with:
-          version: '1.4.2'
+          bun-version: ${{ env.BUN_VERSION }}
 
       - name: Install Linux build tools
         run: |
