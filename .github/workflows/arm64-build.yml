@@ -11,25 +11,13 @@ on:
     branches: [ main ]
 
 jobs:
-  build_inference:
+  catalog:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
-    strategy:
-      matrix:
-        config:
-          - runner: ubuntu-24.04-arm
-            rust_target: aarch64-unknown-linux-gnu
-            bun_target: bun-linux-arm64
-
+    timeout-minutes: 30
+    env:
+      BUN_VERSION: "1.4.2"
+      RUST_VERSION: "1.101.0"
     steps:
-      - name: Cancel if on macOS or Windows
-        run: |
-          echo "OS: $(uname -s)"
-          if [[ "$(uname -s)" != "Linux" ]]; then
-            echo "::error ::Only Linux builds supported"
-            exit 1
-          fi
-
       - name: Checkout code
         uses: actions/checkout@v4
         with:
@@ -38,35 +26,63 @@ jobs:
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
-        env:
-          BUN_VERSION: "1.4.2"
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
       - name: Install Linux build tools
         run: |
-          echo "Installing build tools..."
           sudo apt-get update
           sudo apt-get install -y build-essential cmake clang
 
-      - name: Build Linux host
-        run: |
-          echo "Building Linux host..."
-          bun run packages/release/scripts/build/host.ts "${{ matrix.config[0].id }}" catalog-inputs "release/${{ matrix.config[0].id }}"
-        working-directory: /tmp/magnitude-src
+      - run: bun install --frozen-lockfile
+      - run: bun run icn:catalog:build-bundle
 
-      - name: Upload inference binary artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: magnitude-inference-linux-arm64
-          path: /tmp/magnitude-src/release/linux-arm64-1.0.0/inference-magnitude
-          retention-days: 30
+          name: catalog-inputs
+          path: inference/target/catalog-inputs/
+          if-no-files-found: error
 
-      - name: Verify binary exists
+  build_inference:
+    needs: catalog
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      BUN_VERSION: "1.4.2"
+      RUST_VERSION: "1.101.0"
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.commit_sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: aarch64-unknown-linux-gnu
+
+      - name: Install Linux build tools
         run: |
-          if [ ! -f /tmp/magnitude-src/release/linux-arm64-1.0.0/inference-magnitude ]; then
-            echo "::error::Binary not found at expected location"
-            exit 1
-          else
-            echo "✅ Binary built successfully at /tmp/magnitude-src/release/linux-arm64-1.0.0/inference-magnitude"
-          fi
+          sudo apt-get update
+          sudo apt-get install -y build-essential lld fakeroot rpm libarchive-tools libgtk-3-0 libnss3 libasound2 libgbm1 libxss1 libxtst6
+
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          name: catalog-inputs
+          path: catalog-inputs
+      - name: Build Linux host
+        run: bun run packages/release/scripts/build/host.ts linux-arm64-gnu catalog-inputs "release/linux-arm64-gnu"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: host-linux-arm64-gnu
+          path: release/linux-arm64-gnu/
+          if-no-files-found: error
